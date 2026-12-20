@@ -8,7 +8,7 @@ import logging
 import os
 import time
 
-HA_HOST = os.getenv("HA_HOST", "YOUR_IP_HA")
+HA_HOST = os.getenv("HA_HOST", "Your_HA_IP")
 HA_PORT = int(os.getenv("HA_PORT", "8123"))
 HA_TOKEN = os.getenv("HA_TOKEN", "YOUR_LONG_LIVED_ACCESS_TOKEN")
 
@@ -225,22 +225,15 @@ def order_rooms(discovered):
 
 
 def load_filters():
-    default = {"hidden_entities": [], "hidden_types": [], "favorite_devices": {}}
+    default = {"hidden_entities": [], "hidden_types": []}
     if not os.path.exists(FILTER_FILE):
         return default
     try:
         with open(FILTER_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        raw_favs = data.get("favorite_devices") or {}
-        favs = {
-            str(k): str(v)
-            for k, v in raw_favs.items()
-            if isinstance(k, str) and isinstance(v, str) and v.strip()
-        }
         return {
             "hidden_entities": list(dict.fromkeys(data.get("hidden_entities") or [])),
             "hidden_types": list(dict.fromkeys(data.get("hidden_types") or [])),
-            "favorite_devices": favs,
         }
     except Exception as exc:
         logger.warning("Failed reading %s: %s", FILTER_FILE, exc)
@@ -248,16 +241,9 @@ def load_filters():
 
 
 def save_filters(filters):
-    raw_favs = filters.get("favorite_devices") or {}
-    clean_favs = {
-        str(k): str(v)
-        for k, v in sorted(raw_favs.items())
-        if isinstance(k, str) and isinstance(v, str) and v.strip()
-    }
     clean = {
         "hidden_entities": sorted(set(filters.get("hidden_entities") or [])),
         "hidden_types": sorted(set(filters.get("hidden_types") or [])),
-        "favorite_devices": clean_favs,
     }
     try:
         with open(FILTER_FILE, "w", encoding="utf-8") as f:
@@ -479,21 +465,19 @@ def page_style(dark=True):
     )
 
 
-def refresh_meta(enabled=False):
-    if not enabled:
-        return ""
-    return f"<meta http-equiv=\"refresh\" content=\"{AUTO_REFRESH_SECONDS}\">"
+def pill_class_for_state(raw_state):
+    s = str(raw_state).strip().lower()
+    if s in ("triggered", "pending", "arming", "unlocked"):
+        return "pill warn"
+    if s in ("on", "playing", "open", "locked", "active", "home", "heat", "cool", "heat_cool", "auto", "heating", "cooling", "armed_home", "armed_away", "armed_night", "armed_vacation"):
+        return "pill on"
+    if s in ("off", "idle", "standby", "paused", "closed", "disarmed", "unavailable", "unknown"):
+        return "pill off"
+    return "pill"
 
 
 def state_pill_html(val_text, raw_state):
-    s = str(raw_state).strip().lower()
-    cls = "pill"
-    if s in ("triggered", "pending", "arming", "unlocked"):
-        cls = "pill warn"
-    elif s in ("on", "playing", "open", "locked", "active", "home", "heat", "cool", "heat_cool", "auto", "heating", "cooling", "armed_home", "armed_away", "armed_night", "armed_vacation"):
-        cls = "pill on"
-    elif s in ("off", "idle", "standby", "paused", "closed", "disarmed", "unavailable", "unknown"):
-        cls = "pill off"
+    cls = pill_class_for_state(raw_state)
     return f"<span class=\"{cls}\">{html_lib.escape(val_text)}</span>"
 
 
@@ -525,7 +509,7 @@ def build_health_banner(state_map):
         parts.append(f"<b>Offline:</b> {offline} unavailable")
     if not parts:
         return ""
-    return "<div class=\"alert\">" + " | ".join(parts) + "</div>"
+    return "<div id=\"health-banner\" class=\"alert\">" + " | ".join(parts) + "</div>"
 
 
 def format_media_detail(attrs):
@@ -611,6 +595,42 @@ def get_entity_info(entity_id, domain, state_map):
     else:
         detail = ""
     return state_str, detail
+
+
+def live_update_script(include_banner=False):
+    inc_banner = "true" if include_banner else "false"
+    return (
+        "<script>"
+        "(function(){"
+        f"var ms={AUTO_REFRESH_SECONDS * 1000};"
+        f"var incBanner={inc_banner};"
+        "function applyData(d){"
+        "if(!d||!d.entities)return;"
+        "var els=document.querySelectorAll('[data-ent]');"
+        "for(var i=0;i<els.length;i++){"
+        "var el=els[i];var id=el.getAttribute('data-ent');var info=d.entities[id];"
+        "if(!info)continue;"
+        "var pill=el.querySelector('.pill');"
+        "if(pill){pill.textContent=info.val;pill.className=info.pill_class;}"
+        "var det=el.querySelector('[data-detail]');"
+        "if(det){det.textContent=info.detail||'';det.style.display=info.detail?'':'none';}"
+        "}"
+        "if(incBanner){"
+        "var hb=document.getElementById('health-banner');"
+        "if(hb){hb.innerHTML=d.banner_inner||'';hb.style.display=d.banner_inner?'':'none';}"
+        "}"
+        "}"
+        "function poll(){"
+        "if(typeof fetch==='function'){"
+        "fetch('/api/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(applyData).catch(function(){});"
+        "}else if(typeof XMLHttpRequest==='function'){"
+        "try{var x=new XMLHttpRequest();x.open('GET','/api/state',true);x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){try{applyData(JSON.parse(x.responseText));}catch(e){}}};x.send();}catch(e){}"
+        "}"
+        "}"
+        "setInterval(poll,ms);"
+        "})();"
+        "</script>"
+    )
 
 
 def _clean_num(val):
@@ -1087,50 +1107,7 @@ def render_room_main(room_key, is_default=False, notice="", force_refresh=False)
         )
 
     grouped = get_room_grouped_entities(room_key, area_ents, state_map, dev_names)
-    filters = load_filters()
-    fav_map = filters.get("favorite_devices") or {}
-    fav_dev = fav_map.get(room_key, "")
-
     banner_html = build_health_banner(state_map) if is_default else ""
-
-    global_fav_html = ""
-    if is_default and fav_map:
-        links = []
-        for r_key, d_name in sorted(fav_map.items()):
-            r_name = area_map.get(r_key, r_key.replace("_", " ").title())
-            links.append(
-                f"<a class=\"btn\" href=\"/room/{quote(r_key)}\">{html_lib.escape(r_name)}: {html_lib.escape(d_name)}</a>"
-            )
-        global_fav_html = (
-            "<div class=\"card\"><p class=\"devhdr\">Quick Favorites</p>"
-            + " ".join(links)
-            + "</div>"
-        )
-
-    fav_html = ""
-    if fav_dev:
-        fav_rows = []
-        for s_domain in ("sensor", "binary_sensor"):
-            devs = grouped.get(s_domain) or {}
-            for label, ent_id, unit in devs.get(fav_dev) or []:
-                st_obj = state_map.get(ent_id) or {}
-                raw_st = st_obj.get("state", "n/a")
-                val, _ = get_entity_info(ent_id, s_domain, state_map)
-                suffix = f" {html_lib.escape(unit)}" if unit else ""
-                pill = f"{state_pill_html(val, raw_st)}{suffix}"
-                fav_rows.append(
-                    f"<tr><td>{html_lib.escape(label)}</td>"
-                    f"<td align=\"right\">{pill}</td></tr>"
-                )
-        fav_table = (
-            f"<table width=\"100%\">{''.join(fav_rows)}</table>"
-            if fav_rows
-            else "<p><small>No visible sensors for this favorite device.</small></p>"
-        )
-        fav_html = (
-            f"<div class=\"card\"><p class=\"devhdr\">Favorite Device: {html_lib.escape(fav_dev)}</p>"
-            f"{fav_table}</div>"
-        )
 
     playing_rows = []
     media_devs = grouped.get("media_player") or {}
@@ -1141,10 +1118,11 @@ def render_room_main(room_key, is_default=False, notice="", force_refresh=False)
             val, detail = get_entity_info(ent_id, "media_player", state_map)
             if raw_st == "playing" or detail:
                 pill = state_pill_html(val, raw_st)
-                detail_html = f"<br/><small>{html_lib.escape(detail)}</small>" if detail else ""
+                det_style = "" if detail else " style=\"display:none;\""
+                detail_html = f"<br/><small data-detail{det_style}>{html_lib.escape(detail)}</small>"
                 playing_rows.append(
                     f"<tr><td>{html_lib.escape(label)}</td>"
-                    f"<td align=\"right\">{pill}{detail_html}</td></tr>"
+                    f"<td align=\"right\" data-ent=\"{html_lib.escape(ent_id)}\">{pill}{detail_html}</td></tr>"
                 )
 
     playing_html = ""
@@ -1180,15 +1158,14 @@ def render_room_main(room_key, is_default=False, notice="", force_refresh=False)
     )
 
     return (
-        f"<html><head><title>{html_lib.escape(title)}</title>{refresh_meta(True)}{page_style(dark)}</head><body>"
+        f"<html><head><title>{html_lib.escape(title)}</title>{page_style(dark)}</head><body>"
         f"<h3>{html_lib.escape(title)}</h3>"
         f"{banner_html}"
         f"{notice_html}"
-        f"{global_fav_html}"
-        f"{fav_html}"
         f"{playing_html}"
         f"<div class=\"card\">{body_content}</div>"
         f"<p class=\"nav\">{nav_html}</p>"
+        f"{live_update_script(include_banner=is_default)}"
         "</body></html>"
     )
 
@@ -1209,10 +1186,8 @@ def render_room_type(room_key, domain, notice="", target_entity="", force_refres
 
     grouped = get_room_grouped_entities(room_key, area_ents, state_map, dev_names)
     devs = grouped.get(domain) or {}
-    filters = load_filters()
-    current_fav = (filters.get("favorite_devices") or {}).get(room_key, "")
     return_to = f"/room/{quote(room_key)}/{quote(domain)}"
-    use_auto_refresh = domain in ("alarm_control_panel", "media_player", "camera")
+    live_domain = domain in ("alarm_control_panel", "media_player", "camera")
 
     dev_blocks = []
     for dev_name in sorted(devs.keys()):
@@ -1225,10 +1200,11 @@ def render_room_type(room_key, domain, notice="", target_entity="", force_refres
             val, detail = get_entity_info(ent_id, domain, state_map)
             suffix = f" {html_lib.escape(unit)}" if unit else ""
             pill = f"{state_pill_html(val, raw_st)}{suffix}"
-            detail_html = f"<br/><small>{html_lib.escape(detail)}</small>" if detail else ""
+            det_style = "" if detail else " style=\"display:none;\""
+            detail_html = f"<br/><small data-detail{det_style}>{html_lib.escape(detail)}</small>"
             rows += (
                 f"<tr><td>{html_lib.escape(label)}</td>"
-                f"<td align=\"right\">{pill}{detail_html}</td></tr>"
+                f"<td align=\"right\" data-ent=\"{html_lib.escape(ent_id)}\">{pill}{detail_html}</td></tr>"
             )
 
             if domain == "camera":
@@ -1308,13 +1284,8 @@ def render_room_type(room_key, domain, notice="", target_entity="", force_refres
                     f"<div class=\"ctrl\"><b>{html_lib.escape(label)}</b>{status_tag}<br/>{joined_links}</div>"
                 )
 
-        if current_fav == dev_name:
-            fav_btn = f"<a class=\"btn\" href=\"/toggle_fav?room={quote(room_key)}&amp;device={quote(dev_name)}&amp;return_to={quote(return_to)}\">★ Fav</a>"
-        else:
-            fav_btn = f"<a class=\"btn\" href=\"/toggle_fav?room={quote(room_key)}&amp;device={quote(dev_name)}&amp;return_to={quote(return_to)}\">☆ Fav</a>"
-
         dev_blocks.append(
-            f"<div class=\"card\"><p class=\"devhdr\">{html_lib.escape(dev_name)} {fav_btn}</p>"
+            f"<div class=\"card\"><p class=\"devhdr\">{html_lib.escape(dev_name)}</p>"
             f"<table width=\"100%\">{rows}</table>"
             + "".join(controls)
             + "</div>"
@@ -1328,9 +1299,10 @@ def render_room_type(room_key, domain, notice="", target_entity="", force_refres
     notice_html = f"<p class=\"notice\">{html_lib.escape(notice)}</p>" if notice else ""
     room_main_link = "/" if room_key == DEFAULT_ROOM else f"/room/{quote(room_key)}"
     refresh_link = f"/room/{quote(room_key)}/{quote(domain)}?refresh=1"
+    script_html = live_update_script(include_banner=False) if live_domain else ""
 
     return (
-        f"<html><head><title>{html_lib.escape(room_title)} - {html_lib.escape(type_title)}</title>{refresh_meta(use_auto_refresh)}{page_style(dark)}</head><body>"
+        f"<html><head><title>{html_lib.escape(room_title)} - {html_lib.escape(type_title)}</title>{page_style(dark)}</head><body>"
         f"<h3>{html_lib.escape(room_title)}: {html_lib.escape(type_title)}</h3>"
         f"{notice_html}"
         f"{body_content}"
@@ -1338,6 +1310,7 @@ def render_room_type(room_key, domain, notice="", target_entity="", force_refres
         "<a href=\"/rooms\">All Rooms</a> | "
         f"<a href=\"{refresh_link}\">Refresh</a> | "
         f"<a href=\"/admin?room={quote(room_key)}\">Admin</a></p>"
+        f"{script_html}"
         "</body></html>"
     )
 
@@ -1348,13 +1321,10 @@ def render_admin(selected_room="", notice=""):
     filters = load_filters()
     hidden_ents = set(filters["hidden_entities"])
     hidden_types = set(filters["hidden_types"])
-    fav_devices = filters.get("favorite_devices") or {}
 
     valid_rooms = dict(room_list)
     room_filter = selected_room if selected_room in valid_rooms else ""
     room_q = f"&amp;room={quote(room_filter)}" if room_filter else ""
-    target_fav_room = room_filter or DEFAULT_ROOM
-    current_fav = fav_devices.get(target_fav_room, "")
 
     room_links = ["<a href=\"/admin\">All</a>"]
     for r_key, r_name in room_list:
@@ -1428,18 +1398,8 @@ def render_admin(selected_room="", notice=""):
                 f"<p><i>{html_lib.escape(TYPE_LABELS[domain])}</i></p>" + "".join(ent_rows)
             )
 
-        fav_qs = f"room={quote(target_fav_room)}&amp;device={quote(dname)}"
-        if current_fav == dname:
-            fav_link = (
-                f"<b>[Favorite]</b> "
-                f"<a class=\"btn\" href=\"/admin/clear_fav?room={quote(target_fav_room)}{room_q}\">Clear Favorite</a>"
-            )
-        else:
-            fav_link = f"<a class=\"btn\" href=\"/admin/set_fav?{fav_qs}{room_q}\">Set Favorite</a>"
-
         ents_param = quote(",".join(all_dev_ents))
         dev_actions = (
-            f"{fav_link}<br/>"
             f"<a class=\"btn\" href=\"/admin/hide_many?entities={ents_param}{room_q}\">Hide Device</a> "
             f"<a class=\"btn\" href=\"/admin/unhide_many?entities={ents_param}{room_q}\">Show Device</a>"
         )
@@ -1453,12 +1413,10 @@ def render_admin(selected_room="", notice=""):
     notice_html = f"<p class=\"notice\">{html_lib.escape(notice)}</p>" if notice else ""
     return_room = room_filter or DEFAULT_ROOM
     return_label = valid_rooms.get(return_room, "Living Room")
-    fav_room_name = valid_rooms.get(target_fav_room, "Living Room")
 
     return (
         f"<html><head><title>Admin Filters</title>{page_style(dark)}</head><body>"
         "<h3>Admin Mode</h3>"
-        f"<p><small>Favorite room target: {html_lib.escape(fav_room_name)}</small></p>"
         f"{notice_html}"
         f"<div class=\"card\">{room_bar}</div>"
         f"<div class=\"card\"><h4>Device Types</h4>{''.join(type_links)}</div>"
@@ -1470,6 +1428,25 @@ def render_admin(selected_room="", notice=""):
     )
 
 
+def build_live_state_payload(force_refresh=False):
+    _, _, state_map, _ = refresh_ha_data(force=force_refresh)
+    entities = {}
+    for ent_id, st_obj in state_map.items():
+        domain = ent_id.split(".", 1)[0]
+        raw_st = st_obj.get("state", "n/a")
+        val, detail = get_entity_info(ent_id, domain, state_map)
+        entities[ent_id] = {
+            "val": val,
+            "detail": detail,
+            "pill_class": pill_class_for_state(raw_st),
+        }
+    banner_html = build_health_banner(state_map)
+    banner_inner = ""
+    if banner_html.startswith("<div id=\"health-banner\" class=\"alert\">") and banner_html.endswith("</div>"):
+        banner_inner = banner_html[len("<div id=\"health-banner\" class=\"alert\">"):-len("</div>")]
+    return json.dumps({"entities": entities, "banner_inner": banner_inner})
+
+
 class VVXRoomControlHandler(BaseHTTPRequestHandler):
     def _send_html(self, body):
         self.send_response(200)
@@ -1478,6 +1455,14 @@ class VVXRoomControlHandler(BaseHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         self.end_headers()
         self.wfile.write(body.encode("utf-8"))
+
+    def _send_json(self, json_str):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.end_headers()
+        self.wfile.write(json_str.encode("utf-8"))
 
     def _read_post_params(self):
         try:
@@ -1490,6 +1475,10 @@ class VVXRoomControlHandler(BaseHTTPRequestHandler):
     def _handle_request(self, path, params):
         room_param = params.get("room", [""])[0]
         force_refresh = params.get("refresh", [""])[0] == "1"
+
+        if path == "/api/state":
+            self._send_json(build_live_state_payload(force_refresh=force_refresh))
+            return
 
         if path == "/camera_img":
             ent_id = params.get("entity_id", [""])[0]
@@ -1599,29 +1588,6 @@ class VVXRoomControlHandler(BaseHTTPRequestHandler):
             ent_id = params.get("entity_id", [""])[0]
             ret_to = params.get("return_to", [""])[0]
             body = render_select_option(r_key, dom, ent_id, return_to=ret_to)
-        elif path == "/toggle_fav":
-            r_key = room_param or DEFAULT_ROOM
-            d_name = params.get("device", [""])[0]
-            ret_to = params.get("return_to", [""])[0]
-            f = load_filters()
-            favs = f.setdefault("favorite_devices", {})
-            if d_name and favs.get(r_key) == d_name:
-                favs.pop(r_key, None)
-                msg = f"Removed favorite: {d_name}"
-            elif d_name:
-                favs[r_key] = d_name
-                msg = f"Pinned favorite: {d_name}"
-            else:
-                msg = ""
-            save_filters(f)
-            if ret_to.startswith("/room/"):
-                parts = ret_to[len("/room/"):].strip("/").split("/")
-                if len(parts) == 2:
-                    body = render_room_type(parts[0], parts[1], notice=msg)
-                else:
-                    body = render_room_main(r_key, is_default=(r_key == DEFAULT_ROOM), notice=msg)
-            else:
-                body = render_room_main(r_key, is_default=(r_key == DEFAULT_ROOM), notice=msg)
         elif path == "/climate_mode":
             r_key = room_param or DEFAULT_ROOM
             ent_id = params.get("entity_id", [""])[0]
@@ -1649,20 +1615,6 @@ class VVXRoomControlHandler(BaseHTTPRequestHandler):
             body = render_media_source(r_key, ent_id, return_to=ret_to)
         elif path == "/admin":
             body = render_admin(selected_room=room_param)
-        elif path == "/admin/set_fav":
-            r_key = room_param or DEFAULT_ROOM
-            d_name = params.get("device", [""])[0]
-            f = load_filters()
-            if d_name:
-                f.setdefault("favorite_devices", {})[r_key] = d_name
-                save_filters(f)
-            body = render_admin(selected_room=room_param, notice=f"Favorite ({r_key}): {d_name}")
-        elif path == "/admin/clear_fav":
-            r_key = room_param or DEFAULT_ROOM
-            f = load_filters()
-            f.setdefault("favorite_devices", {}).pop(r_key, None)
-            save_filters(f)
-            body = render_admin(selected_room=room_param, notice=f"Cleared favorite for {r_key}")
         elif path == "/admin/hide_type":
             t = params.get("type", [""])[0]
             f = load_filters()
@@ -1705,7 +1657,7 @@ class VVXRoomControlHandler(BaseHTTPRequestHandler):
             save_filters(f)
             body = render_admin(selected_room=room_param, notice=f"Shown {len(ents)} entities")
         elif path == "/admin/reset":
-            save_filters({"hidden_entities": [], "hidden_types": [], "favorite_devices": {}})
+            save_filters({"hidden_entities": [], "hidden_types": []})
             body = render_admin(selected_room=room_param, notice="All filters cleared")
         elif path == "" or path == "/":
             body = render_room_main(DEFAULT_ROOM, is_default=True, force_refresh=force_refresh)
