@@ -19,7 +19,7 @@ A lightweight Python HTTP server built for Polycom/VVX desk phone microbrowsers 
 2. **Download or Clone the Project:**
    * Place `vvx_server.py` in `/homeassistant/vvx_server.py` (or another directory on your host/container).
 3. **Configure Connection Settings:**
-   * Update `HA_HOST` (default `"172.16.1.30"`), `HA_PORT` (`8123`), and `SERVER_PORT` (`8099`) in `vvx_server.py`.
+   * Update `HA_HOST`, `HA_PORT` (`8123`), and `SERVER_PORT` (`8099`) in `vvx_server.py`.
    * Set your token via environment variable (recommended):
      ```bash
      export HA_TOKEN="your_long_lived_access_token"
