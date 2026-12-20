@@ -8,7 +8,7 @@ import logging
 import os
 import time
 
-HA_HOST = os.getenv("HA_HOST", "172.16.1.30")
+HA_HOST = os.getenv("HA_HOST", "YOUR_IP_HA")
 HA_PORT = int(os.getenv("HA_PORT", "8123"))
 HA_TOKEN = os.getenv("HA_TOKEN", "YOUR_LONG_LIVED_ACCESS_TOKEN")
 
