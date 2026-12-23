@@ -1448,6 +1448,17 @@ def build_live_state_payload(force_refresh=False):
 
 
 class VVXRoomControlHandler(BaseHTTPRequestHandler):
+    def _safe_content_type(self, value):
+        if not isinstance(value, str):
+            return "application/octet-stream"
+        cleaned = value.replace("\r", "").replace("\n", "").strip()
+        if not cleaned:
+            return "application/octet-stream"
+        allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-/;= \""
+        if any(ch not in allowed for ch in cleaned):
+            return "application/octet-stream"
+        return cleaned
+
     def _send_html(self, body):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1492,7 +1503,7 @@ class VVXRoomControlHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             self.send_response(200)
-            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Type", self._safe_content_type(ctype))
             self.send_header("Cache-Control", "no-store, max-age=0")
             self.end_headers()
             self.wfile.write(data)
